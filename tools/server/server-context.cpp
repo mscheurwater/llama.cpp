@@ -503,14 +503,26 @@ struct server_slot {
             {"is_processing", is_processing()},
         };
 
+        switch (state) {
+            case SLOT_STATE_IDLE:              res["status"] = "idle"; break;
+            case SLOT_STATE_WAIT_OTHER:        res["status"] = "waiting"; break;
+            case SLOT_STATE_STARTED:           res["status"] = "started"; break;
+            case SLOT_STATE_PROCESSING_PROMPT: res["status"] = "processing_prompt"; break;
+            case SLOT_STATE_DONE_PROMPT:       res["status"] = "done_prompt"; break;
+            case SLOT_STATE_GENERATING:        res["status"] = "generating"; break;
+        }
+
         const auto & ptask = task ? task : task_prev;
 
         if (ptask) {
+            res["task"] = task ? "active" : "previous";
             res["id_task"] = ptask->id;
             res["n_prompt_tokens"]           = (int32_t) prompt.tokens.size();
             res["n_prompt_tokens_processed"] = n_prompt_tokens_processed;
             res["n_prompt_tokens_cache"]     = n_prompt_tokens_cache;
-            res["n_prompt_tokens_target"]    = ptask->n_tokens();
+            res["n_prompt_tokens_total"]     = ptask->n_tokens();
+            res["n_prompt_tokens_seconds"]   = n_prompt_tokens_processed ? 1e3 / t_prompt_processing * n_prompt_tokens_processed : 0.;
+            res["n_predicted_tokens_seconds"]= n_decoded ? 1e3 / t_token_generation * n_decoded : 0.;
             res["params"] = ptask->params.to_json(only_metrics);
             res["next_token"] = {
                 {
