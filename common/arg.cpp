@@ -3257,6 +3257,24 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
+        {"--slot-min-keep"}, "FRACTION",
+        string_format("minimum fraction of existing slot context that must be kept to select a slot by similarity, "
+                      "preventing short prompts from stealing long sessions (default: %.2f, 0.0 = disabled)\n",
+                      params.slot_min_keep),
+        [](common_params & params, const std::string & value) {
+            params.slot_min_keep = std::stof(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--slot-idle-clear-threshold"}, "FRACTION",
+        string_format("fraction of unified KV pool that active slots must exceed before idle slots are cleared, "
+                      "keeping long idle sessions warm when there's room (default: %.2f; use --no-cache-idle-slots to disable entirely)\n",
+                      params.slot_idle_clear_threshold),
+        [](common_params & params, const std::string & value) {
+            params.slot_idle_clear_threshold = std::stof(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"--lora-init-without-apply"},
         string_format("load LoRA adapters without applying them (apply later via POST /lora-adapters) (default: %s)", params.lora_init_without_apply ? "enabled" : "disabled"),
         [](common_params & params) {

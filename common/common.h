@@ -652,7 +652,9 @@ struct common_params {
     std::string slot_save_path;
     std::string media_path; // path to directory for loading media files
 
-    float slot_prompt_similarity = 0.1f;
+    float slot_prompt_similarity     = 0.1f;
+    float slot_min_keep              = 0.75f;
+    float slot_idle_clear_threshold  = 0.8f;
 
     // batched-bench params
     bool is_pp_shared   = false;

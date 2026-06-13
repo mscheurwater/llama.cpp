@@ -817,7 +817,9 @@ private:
     json json_webui_settings = json::object();    // Deprecated: use json_ui_settings instead (kept for compat)
 
     // Necessary similarity of prompt for slot selection
-    float slot_prompt_similarity = 0.0f;
+    float slot_prompt_similarity     = 0.0f;
+    float slot_min_keep              = 0.0f;
+    float slot_idle_clear_threshold  = 0.0f;
 
     std::string model_name; // name of the loaded model, to be used by API
     std::set<std::string> model_aliases; // additional names for the model
@@ -1115,7 +1117,9 @@ private:
         n_swa = params_base.swa_full ? 0 : llama_model_n_swa(model_tgt);
 
         // Necessary similarity of prompt for slot selection
-        slot_prompt_similarity = params_base.slot_prompt_similarity;
+        slot_prompt_similarity     = params_base.slot_prompt_similarity;
+        slot_min_keep              = params_base.slot_min_keep;
+        slot_idle_clear_threshold  = params_base.slot_idle_clear_threshold;
 
         // setup slots
         SRV_INF("initializing slots, n_slots = %d\n", params_base.n_parallel);
@@ -1400,11 +1404,21 @@ private:
                     continue;
                 }
 
-                // fraction of the Longest Common Prefix length with respect to the input prompt length
-                const float sim_cur = float(tokens.get_common_prefix(task.tokens)) / task.tokens.size();
+                // compute LCP between the new prompt and the slot's existing prompt
+                const int lcp = tokens.get_common_prefix(task.tokens);
 
-                // select the current slot if the criteria match
-                if (sim_cur > sim_best && sim_cur > slot_prompt_similarity) {
+                // fraction of the Longest Common Prefix length with respect to the input prompt length
+                const float sim_cur = float(lcp) / task.tokens.size();
+
+                // fraction of the slot's existing context that would be preserved
+                const float f_keep_cur = float(lcp) / tokens.size();
+
+                // select the current slot if both criteria match:
+                //   - similarity: the new prompt matches the slot well enough
+                //   - f_keep: we preserve enough of the slot's existing context
+                //     (prevents short prompts from stealing slots with long sessions)
+                if (sim_cur > sim_best && sim_cur > slot_prompt_similarity
+                        && f_keep_cur > slot_min_keep) {
                     sim_best = sim_cur;
 
                     ret = &slot;
@@ -1414,8 +1428,8 @@ private:
             if (ret != nullptr) {
                 const float f_keep = (sim_best*task.tokens.size()) / ret->prompt.tokens.size();
 
-                SLT_INF(*ret, "selected slot by LCP similarity, sim_best = %.3f (> %.3f thold), f_keep = %.3f\n",
-                        sim_best, slot_prompt_similarity, f_keep);
+                SLT_INF(*ret, "selected slot by LCP similarity, sim_best = %.3f (> %.3f thold), f_keep = %.3f (> %.3f thold)\n",
+                        sim_best, slot_prompt_similarity, f_keep, slot_min_keep);
 
                 // if we are about to lose a large portion of the existing context - save it in the prompt cache
                 if (f_keep < 0.5f) {
@@ -2210,19 +2224,41 @@ private:
                     }
 
                     if (params_base.cache_idle_slots) {
-                        for (auto & slot : slots) {
-                            if (!slot.is_processing()) {
-                                SLT_INF(slot, "%s", "saving idle slot to prompt cache\n");
+                        // with unified KV, only clear idle slots if there isn't enough
+                        // pool space for the active tasks to grow — leave long idle
+                        // sessions warm in VRAM when there's room
+                        bool need_to_clear = false;
+                        size_t n_total_tokens = 0;
+                        if (params_base.kv_unified) {
+                            for (auto & s : slots) {
+                                n_total_tokens += s.prompt.n_tokens();
+                            }
+                            // clear only if total pool usage exceeds the threshold
+                            need_to_clear = n_total_tokens > (size_t)((double)n_ctx * slot_idle_clear_threshold);
+                            if (need_to_clear) {
+                                SRV_WRN("pool usage %zu/%d exceeds idle-clear threshold %.0f%%, will clear idle slots\n",
+                                        n_total_tokens, n_ctx, (float)slot_idle_clear_threshold * 100.0f);
+                            } else {
+                                SRV_INF("pool usage %zu/%d (%.0f%%) under threshold %.0f%%, idle slots stay warm\n",
+                                        n_total_tokens, n_ctx,
+                                        (float)n_total_tokens * 100.0f / n_ctx,
+                                        (float)slot_idle_clear_threshold * 100.0f);
+                            }
+                        }
 
-                                if (slot.prompt_save(*prompt_cache)) {
-                                    SLT_DBG(slot, "%s", "__TEST_TAG_CACHE_IDLE_SLOT__\n");
+                        for (auto & s : slots) {
+                            if (!s.is_processing()) {
+                                if (s.prompt.n_tokens() == 0) continue;
+                                if (need_to_clear) {
+                                    // save to RAM cache before clearing from VRAM
+                                    SLT_INF(s, "clearing idle slot to free pool space (total: %zu/%d)\n",
+                                            n_total_tokens, n_ctx);
+                                    SLT_DBG(s, "%s", "__TEST_TAG_CACHE_IDLE_SLOT__\n");
+                                    s.prompt_save(*prompt_cache);
+                                    s.prompt_clear(false);
                                     prompt_cache->update();
                                 }
-
-                                if (params_base.kv_unified) {
-                                    // [TAG_IDLE_SLOT_CLEAR]
-                                    slot.prompt_clear(false);
-                                }
+                                // else: slot stays warm in VRAM, no need for redundant RAM copy
                             }
                         }
                     }
